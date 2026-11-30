@@ -13,7 +13,7 @@ from ultralytics import YOLO
 MODEL_PATH = Path(__file__).parent / "models" / "best.pt"
 CONF_THRESHOLD = 0.25            # ambang keyakinan minimum deteksi
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB per gambar
-FRONTEND_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
+FRONTEND_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173","https://deteksi-karies-gigi.vercel.app/"]
 
 # ---------- Muat model sekali saat server start ----------
 model = YOLO(str(MODEL_PATH))
