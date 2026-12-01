@@ -3,17 +3,28 @@ import io
 from pathlib import Path
 
 import cv2
+import numpy as np
 from fastapi import FastAPI, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from PIL import Image
 from ultralytics import YOLO
 
+from quality_gate import periksa_kualitas
+
 # ---------- Konfigurasi ----------
 MODEL_PATH = Path(__file__).parent / "models" / "best.pt"
-CONF_THRESHOLD = 0.25            # ambang keyakinan minimum deteksi
+CONF_THRESHOLD = 0.25             # ambang keyakinan minimum deteksi
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB per gambar
-FRONTEND_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173","https://deteksi-karies-gigi.vercel.app/"]
+FRONTEND_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://deteksi-karies-gigi.vercel.app",  # tanpa slash di akhir
+]
+
+# Sisi yang dikenai quality gate (view oklusal).
+# Sisi lain tetap diproses model, tanpa gate.
+OKLUSAL_FIELDS = {"atas", "bawah"}
 
 # ---------- Muat model sekali saat server start ----------
 model = YOLO(str(MODEL_PATH))
@@ -28,6 +39,25 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+def cek_kualitas(data: bytes, field: str) -> dict:
+    """Quality gate. Raise ValueError kalau gambar tidak terbaca / terlalu kecil."""
+    img = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError("Gambar tidak dapat dibaca")
+
+    q = periksa_kualitas(img, oklusal=field in OKLUSAL_FIELDS)
+
+    # Log metrik untuk memantau seberapa sering foto ditolak
+    m = q["metrik"]
+    print(
+        f"[quality {q['versi']}] {field}: {q['status']} "
+        f"tn={m['tn']:.5f} kecerahan={m['kecerahan']:.1f} alasan={q['alasan']}"
+    )
+
+    return {"status": q["status"], "alasan": q["alasan"], "pesan": q["pesan"]}
+
+
 def run_model(data: bytes) -> dict:
     img = Image.open(io.BytesIO(data)).convert("RGB")
     result = model.predict(img, conf=CONF_THRESHOLD, verbose=False)[0]
@@ -39,7 +69,8 @@ def run_model(data: bytes) -> dict:
 
     encoded = base64.b64encode(buffer.tobytes()).decode("utf-8")
     return {"image": f"data:image/png;base64,{encoded}"}
-  
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -77,8 +108,22 @@ def analyze(
             results[field] = {"error": "Ukuran gambar maksimal 10 MB"}
             continue
 
+        # ---- Quality gate (sebelum model) ----
         try:
-            results[field] = run_model(data)
+            quality = cek_kualitas(data, field)
+        except ValueError as err:
+            print(f"Gambar '{field}' tidak lolos pembacaan: {err}")
+            results[field] = {"error": "Gambar tidak dapat dibaca atau terlalu kecil"}
+            continue
+
+        if quality["status"] == "ditolak":
+            # Model tidak dijalankan; kembalikan alasan penolakan saja
+            results[field] = {"quality": quality}
+            continue
+
+        # ---- Model ----
+        try:
+            results[field] = {**run_model(data), "quality": quality}
         except Exception as err:
             print(f"Gagal memproses '{field}': {err}")
             results[field] = {"error": "Gagal memproses gambar ini"}
