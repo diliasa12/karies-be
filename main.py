@@ -62,14 +62,15 @@ def run_model(data: bytes) -> dict:
     img = Image.open(io.BytesIO(data)).convert("RGB")
     result = model.predict(img, conf=CONF_THRESHOLD, verbose=False)[0]
 
-    # Gambar dengan mask hasil segmentasi (array BGR) -> PNG
+    # Kosongkan nama kelas supaya label hanya menampilkan angka confidence
+    result.names = {k: "" for k in result.names}
+
     ok, buffer = cv2.imencode(".png", result.plot())
     if not ok:
         raise RuntimeError("Gagal meng-encode gambar hasil")
 
     encoded = base64.b64encode(buffer.tobytes()).decode("utf-8")
     return {"image": f"data:image/png;base64,{encoded}"}
-
 
 @app.get("/health")
 def health():
